@@ -1,4 +1,4 @@
-/* =========================================================
+﻿/* =========================================================
    app.js — الشاشات والأزرار
    العناوين:  #/c/<id> = صفحة العيادة   |   #/p/<id> = ملف المريض
    الأوضاع:  local = بدون مزامنة | owner = الطبيب (كل شي) | staff = العيادة (مواعيد بس)
@@ -305,7 +305,7 @@ async function renderClinic(id) {
 
   $('#main').innerHTML = `
     <div class="clinic-head">
-      <h2>${isStaff() ? 'المواعيد' : esc(clinic.name)}</h2>
+      <h2>${esc(clinic.name)}</h2>
       <button class="btn primary" id="addPatient">${ICON.plus} مريض جديد</button>
     </div>
     <div class="stats">
@@ -323,13 +323,13 @@ async function renderClinic(id) {
     <div id="list"></div>`;
 
   const row = r => `
-    <a class="prow" ${isStaff() ? `href="javascript:void 0" data-appt="${r.p.id}"` : `href="#/p/${r.p.id}"`}>
+    <a class="prow" href="#/p/${r.p.id}">
       <div class="avatar">${esc(r.p.name.trim()[0] || '؟')}</div>
       <div class="pinfo"><b>${esc(r.p.name)}</b>
         <span>${[!isStaff() && ageText(r.p.dob), r.p.phone && `<bdi>${esc(r.p.phone)}</bdi>`].filter(Boolean).join(' · ') || '&nbsp;'}</span></div>
-      ${r.p.txType && !isStaff() ? `<span class="badge tx">${TX_TYPES[r.p.txType] || ''}</span>` : ''}
+      ${r.p.txType ? `<span class="badge tx">${TX_TYPES[r.p.txType] || ''}</span>` : ''}
       ${nextBadge(r.n)}
-      ${isStaff() ? '' : `<span class="qbtns"><span role="button" class="btn small" data-qa="${r.p.id}">${ICON.cal} موعد</span><span role="button" class="btn small" data-qv="${r.p.id}">${ICON.plus} جلسة</span></span>`}
+      <span class="qbtns"><span role="button" class="btn small" data-qa="${r.p.id}">${ICON.cal} موعد</span><span role="button" class="btn small" data-qv="${r.p.id}">${ICON.plus} جلسة</span></span>
     </a>`;
   const listHtml = items => items.length ? `<div class="list">${items.map(row).join('')}</div>` : '';
 
@@ -352,7 +352,6 @@ async function renderClinic(id) {
       html = groups.filter(g => g[1].length).map(([t, it]) => `<div class="group-title">${t} (${it.length})</div>${listHtml(it)}`).join('');
     }
     $('#list').innerHTML = html || `<div class="empty-state">${patients.length ? (q ? 'ما في نتائج' : 'ما في مواعيد') : 'ما في مرضى بهالعيادة لسا.<br>اضغط «مريض جديد» لتبلّش.'}</div>`;
-    $$('[data-appt]').forEach(a => a.onclick = e => { e.preventDefault(); apptForm(patients.find(p => p.id === a.dataset.appt)); });
     const quick = (attr, fn) => $$(`[${attr}]`).forEach(b => b.onclick = e => {
       e.preventDefault(); e.stopPropagation();
       fn(patients.find(p => p.id === b.getAttribute(attr)));
@@ -366,17 +365,17 @@ async function renderClinic(id) {
     $$('.seg button').forEach(x => x.classList.toggle('on', x === b));
     draw();
   });
-  $('#addPatient').onclick = () => isStaff() ? apptForm(null, id) : patientForm(null, id);
+  $('#addPatient').onclick = () => patientForm(null, id);
   draw();
 }
 
 /* ---------- ملف المريض (للطبيب بس) ---------- */
 async function renderPatient(id) {
   const p = await DB.get('patients', id);
-  if (!p) { location.hash = '#/'; return; }
+  if (!p || (isStaff() && p.clinicId !== Sync.profile.clinic_id)) { location.hash = '#/'; return; }
   const clinic = clinicById(p.clinicId);
   setClinicColor(clinic);
-  $('#title').textContent = 'عياداتي';
+  $('#title').textContent = isStaff() ? (clinic?.name || 'عياداتي') : 'عياداتي';
   await renderClinicsBar(p.clinicId);
 
   const visits = (await DB.by('visits', 'patientId', id)).sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
@@ -431,7 +430,7 @@ async function renderPatient(id) {
     </section>
     <div style="height:12px"></div>
 
-    <div class="grid2">
+    ${isStaff() ? '' : `<div class="grid2">
       <section class="card"><div class="card-head"><h2>التشخيص</h2></div>
         ${dxSel.length ? `<ul class="dx-list">${dxSel.map(g => `<li><span>${g.label}</span><b>${esc(p.dx[g.key])}</b></li>`).join('')}</ul>` : ''}
         ${p.diagnosis ? `<p class="text-block">${esc(p.diagnosis)}</p>` : ''}
@@ -445,7 +444,7 @@ async function renderPatient(id) {
       <section class="card"><div class="card-head"><h2>صور الأشعة <span class="muted">${xrays.length}</span></h2></div>${gallery(xrays, 'xray')}</section>
       <section class="card"><div class="card-head"><h2>الصور السريرية <span class="muted">${clin.length}</span></h2></div>${gallery(clin, 'clinical')}</section>
     </div>
-    <div style="height:12px"></div>
+    <div style="height:12px"></div>`}
 
     <section class="card">
       <div class="card-head"><h2>الجلسات <span class="muted">${visits.length}</span></h2>
@@ -489,45 +488,48 @@ async function renderPatient(id) {
 function patientForm(p, clinicId) {
   const isNew = !p;
   p = p || { clinicId };
+  const staff = isStaff();   // حساب العيادة: بيانات أساسية بس (بدون تشخيص ولا صور)
   const sheet = openModal(`
     <h3>${isNew ? 'مريض جديد' : 'تعديل ملف المريض'}</h3>
     <form id="pf">
       <label class="field"><span>الاسم</span><input type="text" name="name" required value="${esc(p.name)}"></label>
       <div class="row2">
         <label class="field"><span>الرقم <small>(اختياري)</small></span><input type="tel" name="phone" dir="ltr" value="${esc(p.phone)}"></label>
-        <label class="field"><span>المواليد</span><input type="date" name="dob" value="${esc(p.dob)}"></label>
+        ${staff ? '' : `<label class="field"><span>المواليد</span><input type="date" name="dob" value="${esc(p.dob)}"></label>`}
       </div>
-      <div class="row2">
+      ${staff ? '' : `<div class="row2">
         <label class="field"><span>تاريخ بدء المعالجة</span><input type="date" name="startDate" value="${esc(p.startDate || (isNew ? todayStr() : ''))}"></label>
         <label class="field"><span>العيادة</span><select name="clinicId">${clinics.map(c => `<option value="${c.id}" ${c.id === p.clinicId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
-      </div>
-      <div class="field dx-field"><span>التشخيص</span>
+      </div>`}
+      ${staff ? '' : `<div class="field dx-field"><span>التشخيص</span>
         ${DX.map(g => `
           <div class="dx-group"><small>${g.label}</small>
             <div class="radios">${g.options.map(o => `<label><input type="radio" name="dx_${g.key}" value="${esc(o)}" ${p.dx?.[g.key] === o ? 'checked' : ''}> ${esc(o)}</label>`).join('')}</div>
           </div>`).join('')}
         <textarea name="diagnosis" placeholder="ملاحظات تشخيصية إضافية…">${esc(p.diagnosis)}</textarea>
-      </div>
+      </div>`}
       <div class="field"><span>نوع المعالجة <small>(اختياري)</small></span>
         <div class="radios tx-radios">${Object.entries(TX_TYPES).map(([k, t]) => `<label><input type="radio" name="txType" value="${k}" ${p.txType === k ? 'checked' : ''}> ${t}</label>`).join('')}</div></div>
-      <label class="field"><span>خطة العلاج</span><textarea name="treatment">${esc(p.treatment)}</textarea></label>
+      ${staff ? '' : `<label class="field"><span>خطة العلاج</span><textarea name="treatment">${esc(p.treatment)}</textarea></label>`}
       ${isNew ? `<div class="field"><span>💵 كلفة العلاج الكاملة <small>(اختياري)</small></span>${moneyInputs('cost', p)}
         <label class="chk"><input type="checkbox" name="payFull"> دفع الكلفة كاملة الآن (بتنسجل كدفعة اليوم)</label></div>` : ''}
-      ${isNew ? pickField('xray', 'صور أشعة') + pickField('clinical', 'صور سريرية') : ''}
+      ${isNew ? `<div class="field"><span>الموعد الأول <small>(التاريخ والساعة)</small></span>${nextPicker('none', '', true)}</div>` : ''}
+      ${isNew && !staff ? pickField('xray', 'صور أشعة') + pickField('clinical', 'صور سريرية') : ''}
       <div class="sheet-actions">
         <button class="btn primary" type="submit">حفظ</button>
         <button class="btn" type="button" data-cancel>إلغاء</button>
         <span class="spacer"></span>
-        ${isNew ? '' : `<button class="btn danger" type="button" data-delete>${ICON.trash} حذف المريض</button>`}
+        ${isNew || staff ? '' : `<button class="btn danger" type="button" data-delete>${ICON.trash} حذف المريض</button>`}
       </div>
     </form>`);
+  if (isNew) wireNextPicker($('#pf'), () => todayStr());
   /* كبسة تانية على نفس الخيار بتلغيه */
   $$('.dx-group input, .tx-radios input', sheet).forEach(r => {
     r.addEventListener('pointerdown', () => r.wasChecked = r.checked);
     r.addEventListener('click', () => { if (r.wasChecked) r.checked = false; });
   });
-  const xr = isNew && filePicker(sheet, 'xray');
-  const cl = isNew && filePicker(sheet, 'clinical');
+  const xr = isNew && !staff && filePicker(sheet, 'xray');
+  const cl = isNew && !staff && filePicker(sheet, 'clinical');
   $('[data-cancel]', sheet).onclick = closeModal;
   $('[data-delete]', sheet)?.addEventListener('click', async () => {
     if (!confirm(`حذف ملف «${p.name}» مع كل جلساته وصوره ومواعيده؟ ما فيك ترجعه.`)) return;
@@ -541,21 +543,26 @@ function patientForm(p, clinicId) {
     const dx = {};
     for (const g of DX) { if (fd['dx_' + g.key]) dx[g.key] = fd['dx_' + g.key]; delete fd['dx_' + g.key]; }
     const payFull = !!fd.payFull;
-    for (const k of ['payFull', 'costSYP', 'costUSD']) delete fd[k];
+    const firstAppt = { mode: fd.mode, date: fd.nextDate, time: fd.nextTime };
+    for (const k of ['payFull', 'costSYP', 'costUSD', 'mode', 'nextDate', 'nextTime']) delete fd[k];
     fd.txType = fd.txType || '';
-    const rec = { ...p, ...fd, dx, diagnosis: fd.diagnosis.trim(), name: fd.name.trim(), phone: fd.phone.trim(), id: p.id || DB.uid(), createdAt: p.createdAt || Date.now() };
+    if (isNew && firstAppt.mode === 'date' && !firstAppt.date) { alert('اختار تاريخ الموعد الأول، أو اختار «بدون موعد».'); btn.disabled = false; return; }
+    const medical = staff ? {} : { dx, diagnosis: fd.diagnosis.trim() };
+    const rec = { ...p, ...fd, ...medical, name: fd.name.trim(), phone: fd.phone.trim(), id: p.id || DB.uid(), createdAt: p.createdAt || Date.now() };
     if (isNew && !readMoney(e.target, 'cost', rec)) { btn.disabled = false; return; }
     delete rec._dirty;
     await DB.save('patients', rec);
     if (isNew && payFull && (rec.costSYP || rec.costUSD)) {
-      const pv = { id: DB.uid(), patientId: rec.id, date: todayStr(), treatment: 'دفع الكلفة كاملة', createdAt: Date.now() };
+      const pv = { id: DB.uid(), patientId: rec.id, clinicId: rec.clinicId, date: todayStr(), treatment: 'دفع الكلفة كاملة', createdAt: Date.now() };
       if (rec.costSYP) pv.paidSYP = rec.costSYP;
       if (rec.costUSD) pv.paidUSD = rec.costUSD;
       await DB.save('visits', pv);
     }
+    if (isNew && (firstAppt.mode === 'date' || firstAppt.mode === 'tbd'))
+      await DB.save('appts', { id: DB.uid(), patientId: rec.id, clinicId: rec.clinicId, status: 'scheduled', visitId: '', date: firstAppt.mode === 'date' ? firstAppt.date : '', time: firstAppt.mode === 'date' ? firstAppt.time : '', tbd: firstAppt.mode === 'tbd' });
     if (!isNew && p.clinicId !== rec.clinicId)   // نقل المريض لعيادة تانية: مواعيده بتنتقل معه
       for (const a of await DB.by('appts', 'patientId', rec.id)) { a.clinicId = rec.clinicId; await DB.save('appts', a); }
-    if (isNew) { await saveImages(xr(), rec.id, 'xray'); await saveImages(cl(), rec.id, 'clinical'); }
+    if (isNew && !staff) { await saveImages(xr(), rec.id, 'xray'); await saveImages(cl(), rec.id, 'clinical'); }
     closeModal();
     if (location.hash === `#/p/${rec.id}`) renderPatient(rec.id); else location.hash = `#/p/${rec.id}`;
     toast('انحفظ');
@@ -612,17 +619,17 @@ async function visitForm(v, p) {
       <label class="field"><span>ملاحظات <small>(اختياري)</small></span><textarea name="notes" style="min-height:56px">${esc(v.notes)}</textarea></label>
       <div class="field"><span>💵 المدفوع بهالجلسة <small>(اختياري)</small></span>${moneyInputs('paid', v)}
         ${payHint(p, otherVisits)}</div>
-      ${pickField('imgs', isNew ? 'صور' : 'إضافة صور')}
+      ${isStaff() ? '' : pickField('imgs', isNew ? 'صور' : 'إضافة صور')}
       <div class="field"><span>الموعد القادم</span>${nextPicker(sel, linked?.date || v.nextDate, true, linked?.time || v.nextTime)}</div>
       <label class="field"><span>الإجراء المطلوب بالموعد القادم <small>(اختياري)</small></span><input type="text" name="nextRequired" value="${esc(v.nextRequired)}" placeholder="مثلاً: تبديل سلك، تركيب حاصرات…"></label>
       <div class="sheet-actions">
         <button class="btn primary" type="submit">حفظ</button>
         <button class="btn" type="button" data-cancel>إلغاء</button>
         <span class="spacer"></span>
-        ${isNew ? '' : `<button class="btn danger" type="button" data-delete>${ICON.trash} حذف الجلسة</button>`}
+        ${isNew || isStaff() ? '' : `<button class="btn danger" type="button" data-delete>${ICON.trash} حذف الجلسة</button>`}
       </div>
     </form>`);
-  const imgs = filePicker(sheet, 'imgs');
+  const imgs = isStaff() ? () => [] : filePicker(sheet, 'imgs');
   const f = $('#vf');
   wireNextPicker(f, () => f.date.value);
   $('[data-cancel]', sheet).onclick = closeModal;
@@ -635,7 +642,7 @@ async function visitForm(v, p) {
     const m = f.mode.value;
     if (m === 'date' && !f.nextDate.value) { alert('اختار تاريخ الموعد القادم، أو اختار «يحدد لاحقاً».'); return; }
     const rec = {
-      ...v, id: v.id || DB.uid(), createdAt: v.createdAt || Date.now(),
+      ...v, id: v.id || DB.uid(), clinicId: p.clinicId, createdAt: v.createdAt || Date.now(),
       date: f.date.value, treatment: f.treatment.value.trim(), notes: f.notes.value.trim(),
       nextRequired: f.nextRequired.value.trim(),
       nextTBD: m === 'tbd', nextDate: m === 'date' ? f.nextDate.value : '',
@@ -726,7 +733,7 @@ function settings() {
     ${mode === 'owner' ? `
     <div class="settings-section">
       <h2 style="margin-bottom:6px">حسابات العيادات</h2>
-      <p>كل حساب عيادة بيشوف <b>أسماء وأرقام ومواعيد</b> مرضى عيادته بس. ما بيشوف التشخيص ولا العلاج ولا الصور.<br>
+      <p>كل حساب عيادة بيشوف مرضى <b>عيادته بس</b>: الاسم والرقم ونوع المعالجة والمواعيد والجلسات (الشغل والملاحظات) والدفعات والمبلغ المطلوب. بيضيف مريض وجلسة وموعد. ما بيشوف التشخيص ولا خطة العلاج ولا الصور ولا العيادات التانية، وما بيحذف شي.<br>
          1) اعمل الحساب من Supabase ← Authentication ← Users ← Add user.  2) اربطه هون بالعيادة.</p>
       <div id="staffList" class="muted">عم يحمّل…</div>
       <form id="staffForm" class="staff-form">
@@ -984,7 +991,8 @@ function route() {
   if (isStaff()) {
     const id = Sync.profile.clinic_id;
     if (!clinicById(id)) { $('#main').innerHTML = '<div class="empty-state">ما في عيادة مربوطة بهالحساب. تواصل مع الطبيب.</div>'; return; }
-    return renderClinic(id);
+    const [, t, pid] = location.hash.slice(1).split('/');
+    return t === 'p' && pid ? renderPatient(pid) : renderClinic(id);
   }
   const [, type, id] = location.hash.slice(1).split('/');
   if (type === 'p') return renderPatient(id);
@@ -1042,7 +1050,7 @@ async function startSynced() {
 }
 
 $('#btnSettings').onclick = settings;
-window.addEventListener('hashchange', () => { if (!isStaff() && mode !== 'auth') route(); });
+window.addEventListener('hashchange', () => { if (mode !== 'auth') route(); });
 (async () => {
   await DB.open();
   await migrateAppts();
@@ -1057,3 +1065,6 @@ window.addEventListener('hashchange', () => { if (!isStaff() && mode !== 'auth')
   await loadClinics();
   route();
 })();
+
+
+

@@ -1,4 +1,4 @@
-/* =========================================================
+﻿/* =========================================================
    sync.js — تسجيل الدخول والمزامنة مع Supabase (بدون مكتبات خارجية)
    الفكرة: كل جهاز عندو نسخة محلية. التعديلات بتنعلّم _dirty وبتنبعت،
    وبعدين منجيب كل شي تغيّر بالسيرفر من آخر مرة. آخر تعديل بيربح.
@@ -61,22 +61,29 @@ const Sync = (() => {
   /* ---------- تحويل بين الشكل المحلي وشكل السيرفر ---------- */
   const isOwner = () => profile?.role === 'owner';
   const TABLE = { clinics: 'clinics', patients: 'patients', appts: 'appointments', visits: 'visits', images: 'images' };
-  const stores = () => isOwner() ? DB.SYNCED : ['clinics', 'patients', 'appts'];
-  const pushable = s => isOwner() || s === 'patients' || s === 'appts';
-  const PATIENT_SECRET = ['dob', 'startDate', 'dx', 'diagnosis', 'treatment', 'txType', 'costSYP', 'costUSD'];
+  const stores = () => isOwner() ? DB.SYNCED : ['clinics', 'patients', 'appts', 'visits'];
+  const pushable = s => isOwner() || s === 'patients' || s === 'appts' || s === 'visits';
+  const PATIENT_SECRET = ['dob', 'startDate', 'dx', 'diagnosis', 'treatment'];
 
   async function toRemote(s, r) {
     const common = { id: r.id, client_ts: r.updatedAt || 0, deleted: false };
     switch (s) {
       case 'clinics': return { ...common, name: r.name, color: r.color, ord: r.order ?? 0 };
       case 'patients': {
-        const row = { ...common, clinic_id: r.clinicId, name: r.name, phone: r.phone || '', created_at: r.createdAt || 0 };
+        const row = { ...common, clinic_id: r.clinicId, name: r.name, phone: r.phone || '', created_at: r.createdAt || 0,
+          tx_type: r.txType || null, cost_syp: r.costSYP || null, cost_usd: r.costUSD || null };
         if (isOwner()) row.enc = await Crypt.encJSON(Object.fromEntries(PATIENT_SECRET.map(k => [k, r[k] ?? null])));
         else delete row.deleted;
         return row;
       }
       case 'appts': return { ...common, patient_id: r.patientId, clinic_id: r.clinicId, date: r.date || null, time: r.time || null, tbd: !!r.tbd, status: r.status || 'scheduled', visit_id: r.visitId || null };
-      case 'visits': return { ...common, patient_id: r.patientId, enc: await Crypt.encJSON({ date: r.date, treatment: r.treatment, notes: r.notes, nextRequired: r.nextRequired, paidSYP: r.paidSYP, paidUSD: r.paidUSD, nextDate: r.nextDate, nextTime: r.nextTime, nextTBD: r.nextTBD, createdAt: r.createdAt }) };
+      case 'visits': {
+        const clinicId = r.clinicId || (await DB.get('patients', r.patientId))?.clinicId || null;
+        const pub = { date: r.date, treatment: r.treatment, notes: r.notes, nextRequired: r.nextRequired, paidSYP: r.paidSYP, paidUSD: r.paidUSD, nextDate: r.nextDate, nextTime: r.nextTime, nextTBD: r.nextTBD, createdAt: r.createdAt };
+        const row = { ...common, patient_id: r.patientId, clinic_id: clinicId, pub };
+        if (!isOwner()) delete row.deleted;
+        return row;
+      }
       case 'images': return { ...common, owner_id: r.ownerId, kind: r.kind, created_at: r.createdAt };
     }
   }
@@ -86,10 +93,11 @@ const Sync = (() => {
       case 'clinics': return { ...meta, name: row.name, color: row.color, order: row.ord };
       case 'patients': {
         const secret = isOwner() && row.enc ? await Crypt.decJSON(row.enc) : {};
-        return { ...(existing || {}), ...meta, clinicId: row.clinic_id, name: row.name, phone: row.phone || '', createdAt: Number(row.created_at) || Date.now(), ...secret };
+        return { ...(existing || {}), ...meta, clinicId: row.clinic_id, name: row.name, phone: row.phone || '', createdAt: Number(row.created_at) || Date.now(),
+          txType: row.tx_type || '', costSYP: Number(row.cost_syp) || 0, costUSD: Number(row.cost_usd) || 0, ...secret };
       }
       case 'appts': return { ...meta, patientId: row.patient_id, clinicId: row.clinic_id, date: row.date || '', time: row.time || '', tbd: row.tbd, status: row.status, visitId: row.visit_id || '' };
-      case 'visits': return { ...meta, patientId: row.patient_id, ...(await Crypt.decJSON(row.enc)) };
+      case 'visits': return { ...meta, patientId: row.patient_id, clinicId: row.clinic_id || '', ...(row.pub || (row.enc ? await Crypt.decJSON(row.enc) : {})) };
       case 'images': {
         if (existing?.blob) return { ...existing, ...meta };
         const enc = new Uint8Array(await (await req(`/storage/v1/object/authenticated/images/${row.id}`)).arrayBuffer());
@@ -119,7 +127,7 @@ const Sync = (() => {
     for (const s of DB.SYNCED) {
       const ts = tombs.filter(t => t.store === s);
       if (!ts.length) continue;
-      if (pushable(s) && !(s === 'patients' && !isOwner())) {
+      if (pushable(s) && !(!isOwner() && (s === 'patients' || s === 'visits'))) {
         await patch(TABLE[s], ts.map(t => t.rid), { deleted: true, client_ts: Date.now() });
         if (s === 'images') await req('/storage/v1/object/images', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prefixes: ts.map(t => t.rid) }) });
       }
@@ -239,3 +247,4 @@ const Sync = (() => {
   };
   return api;
 })();
+
