@@ -68,7 +68,7 @@ const Sync = (() => {
   async function toRemote(s, r) {
     const common = { id: r.id, client_ts: r.updatedAt || 0, deleted: false };
     switch (s) {
-      case 'clinics': return { ...common, name: r.name, color: r.color, ord: r.order ?? 0, msg: r.msg || null };
+      case 'clinics': return { ...common, name: r.name, color: r.color, ord: r.order ?? 0, msg: r.msg || null, doc_phone: r.docPhone || null };
       case 'patients': {
         const row = { ...common, clinic_id: r.clinicId, name: r.name, phone: r.phone || '', created_at: r.createdAt || 0,
           tx_type: r.txType || null, cost_syp: r.costSYP || null, cost_usd: r.costUSD || null };
@@ -76,7 +76,7 @@ const Sync = (() => {
         else delete row.deleted;
         return row;
       }
-      case 'appts': return { ...common, patient_id: r.patientId, clinic_id: r.clinicId, date: r.date || null, time: r.time || null, tbd: !!r.tbd, status: r.status || 'scheduled', visit_id: r.visitId || null };
+      case 'appts': return { ...common, patient_id: r.patientId, clinic_id: r.clinicId, date: r.date || null, time: r.time || null, reminded_at: r.remindedAt || null, tbd: !!r.tbd, status: r.status || 'scheduled', visit_id: r.visitId || null };
       case 'visits': {
         const clinicId = r.clinicId || (await DB.get('patients', r.patientId))?.clinicId || null;
         const pub = { date: r.date, treatment: r.treatment, notes: r.notes, nextRequired: r.nextRequired, paidSYP: r.paidSYP, paidUSD: r.paidUSD, nextDate: r.nextDate, nextTime: r.nextTime, nextTBD: r.nextTBD, createdAt: r.createdAt };
@@ -99,13 +99,13 @@ const Sync = (() => {
   async function fromRemote(s, row, existing) {
     const meta = { id: row.id, updatedAt: Number(row.client_ts) || 0 };
     switch (s) {
-      case 'clinics': return { ...meta, name: row.name, color: row.color, order: row.ord, msg: row.msg || '' };
+      case 'clinics': return { ...meta, name: row.name, color: row.color, order: row.ord, msg: row.msg || '', docPhone: row.doc_phone || '' };
       case 'patients': {
         const secret = isOwner() && row.enc ? await Crypt.decJSON(row.enc) : {};
         return { ...(existing || {}), ...meta, clinicId: row.clinic_id, name: row.name, phone: row.phone || '', createdAt: Number(row.created_at) || Date.now(),
           txType: row.tx_type || '', costSYP: Number(row.cost_syp) || 0, costUSD: Number(row.cost_usd) || 0, ...secret };
       }
-      case 'appts': return { ...meta, patientId: row.patient_id, clinicId: row.clinic_id, date: row.date || '', time: row.time || '', tbd: row.tbd, status: row.status, visitId: row.visit_id || '' };
+      case 'appts': return { ...meta, patientId: row.patient_id, clinicId: row.clinic_id, date: row.date || '', time: row.time || '', remindedAt: Number(row.reminded_at) || 0, tbd: row.tbd, status: row.status, visitId: row.visit_id || '' };
       case 'visits': return { ...meta, patientId: row.patient_id, clinicId: row.clinic_id || '', ...(row.pub || (row.enc ? await Crypt.decJSON(row.enc) : {})) };
       case 'images': {
         if (existing?.blob) return { ...existing, ...meta };
@@ -257,5 +257,6 @@ const Sync = (() => {
   };
   return api;
 })();
+
 
 

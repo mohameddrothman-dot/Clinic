@@ -4,6 +4,15 @@
    الأوضاع:  local = بدون مزامنة | owner = الطبيب (كل شي) | staff = العيادة (مواعيد بس)
    ========================================================= */
 
+/* رقم النسخة: لازم يطابق VERSION بملف sw.js (بيتكبّر الاتنين سوا عند كل تعديل) */
+const APP_VERSION = 'v10';
+async function versionLine() {
+  let cached = '';
+  try { cached = ((await caches.keys()).find(k => k.startsWith('clinics-')) || '').replace('clinics-', ''); } catch { }
+  const stale = cached && cached !== APP_VERSION;
+  return `<p class="ver">رقم النسخة: <b dir="ltr">${APP_VERSION}</b>${stale ? ` <span class="badge tbd">في نسخة أحدث (${esc(cached)}): سكّر التطبيق وافتحو مرتين</span>` : ''}</p>`;
+}
+
 const COLORS = ['#0f766e', '#1d4ed8', '#7c3aed', '#be185d', '#b45309', '#15803d', '#0e7490', '#9333ea', '#c2410c', '#4d7c0f'];
 /* خيارات التشخيص — فيك تعدّل الأسماء أو تزيد خيارات من هون */
 const DX = [
@@ -49,6 +58,21 @@ const fmtT = t => { if (!t) return ''; const [h, m] = t.split(':').map(Number); 
 const WA_COUNTRY = '963';   // رمز سوريا: للأرقام اللي بتبدأ بـ 0
 const WA_VARS = ['الاسم', 'التاريخ', 'الساعة', 'العيادة'];
 const WA_DEFAULT = 'مرحباً {الاسم} 🌷\nتذكير بموعدك بـ {العيادة} يوم {التاريخ} الساعة {الساعة}.\nإذا ما بتقدر تحضر خبّرنا لنغيّر الموعد. شكراً لك.';
+const REMIND_DAYS = 7;   // التذكير بيبلّش لما يضل أسبوع أو أقل على الموعد
+const DOC_NAME = 'د. محمد';
+const DOC_PHONE_DEFAULT = '0952377614';   // رقم الواتساب اللي بتوصلو إشعارات العيادات (بيتعدّل من الإعدادات)
+const docPhone = () => clinics.find(c => c.docPhone)?.docPhone || DOC_PHONE_DEFAULT;
+const inWeek = n => n.kind === 'date' && n.days <= REMIND_DAYS;
+/* رسالة ثابتة لد. محمد: مواعيد تاريخ معين بهالعيادة */
+function docMessage(date, list, clinicName) {
+  const lines = list.map((r, i) => `${i + 1}. ${r.p.name}${r.n.time ? ' — ' + fmtT(r.n.time) : ''}`).join('\n');
+  return `مرحبا ${DOC_NAME} 👋\nبحب أذكرك بمواعيدنا بتاريخ ${fmtShort(date)} (${clinicName}).\nالمواعيد هي المرضى المسجلين دورهم:\n${lines}`;
+}
+function notifyDoctor(date, list, clinicName) {
+  const ph = waPhone(docPhone());
+  if (!ph) return alert('رقم الدكتور مو مضبوط. ينضبط من الإعدادات.');
+  window.open(`https://wa.me/${ph}?text=${encodeURIComponent(docMessage(date, list, clinicName))}`, '_blank', 'noopener');
+}
 const waTemplate = () => clinics.find(c => c.msg)?.msg || WA_DEFAULT;
 function waText(tpl, p, n) {
   if (!n.time) tpl = tpl.replace(/\s*الساعة\s*\{الساعة\}/g, '');
@@ -61,10 +85,11 @@ function waPhone(raw) {
   return d.length >= 9 ? d : '';
 }
 const canRemind = (p, n) => !!waPhone(p?.phone) && ['date', 'today', 'late'].includes(n.kind) && !!n.date;
-function remind(p, n) {
+async function remind(p, n) {
   const ph = waPhone(p.phone);
   if (!ph) return toast('ما في رقم صحيح للمريض');
   window.open(`https://wa.me/${ph}?text=${encodeURIComponent(waText(waTemplate(), p, n))}`, '_blank', 'noopener');
+  if (n.appt) { n.appt.remindedAt = Date.now(); await DB.save('appts', n.appt); route(); }   // علّمو: انبعت التذكير
 }
 const apptKey =a => (a.date || '') + ' ' + (a.time || '99:99');
 
@@ -350,7 +375,7 @@ async function renderClinic(id) {
         <span>${[!isStaff() && ageText(r.p.dob), r.p.phone && `<bdi>${esc(r.p.phone)}</bdi>`].filter(Boolean).join(' · ') || '&nbsp;'}</span></div>
       ${r.p.txType ? `<span class="badge tx">${TX_TYPES[r.p.txType] || ''}</span>` : ''}
       ${nextBadge(r.n)}
-      <span class="qbtns">${canRemind(r.p, r.n) ? `<span role="button" class="btn small wa" data-wa="${r.p.id}">واتساب</span>` : ''}<span role="button" class="btn small" data-qa="${r.p.id}">${ICON.cal} موعد</span><span role="button" class="btn small" data-qv="${r.p.id}">${ICON.plus} جلسة</span></span>
+      <span class="qbtns">${r.n.appt?.remindedAt && r.n.kind !== 'late' ? '<span class="badge today">انبعت تذكير ✓</span>' : ''}${canRemind(r.p, r.n) && ['today', 'date'].includes(r.n.kind) && r.n.days <= REMIND_DAYS ? `<span role="button" class="btn small wa" data-wa="${r.p.id}">${r.n.appt?.remindedAt ? 'أعد التذكير' : 'تذكير واتساب'}</span>` : ''}<span role="button" class="btn small" data-qa="${r.p.id}">${ICON.cal} موعد</span><span role="button" class="btn small" data-qv="${r.p.id}">${ICON.plus} جلسة</span></span>
     </a>`;
   const listHtml = items => items.length ? `<div class="list">${items.map(row).join('')}</div>` : '';
 
@@ -363,20 +388,30 @@ async function renderClinic(id) {
       html = listHtml(f);
     } else {
       const byDate = (a, b) => apptKey(a.n).localeCompare(apptKey(b.n));
+      /* تذكيرات: باقي أسبوع أو أقل على الموعد، مجمّعة حسب التاريخ */
+      const week = f.filter(r => inWeek(r.n)).sort(byDate);
+      const dates = [...new Set(week.map(r => r.n.date))];
+      const todo = week.filter(r => !r.n.appt?.remindedAt).length;
+      const weekHtml = week.length ? `<div class="group-title remind-title">⏰ تذكيرات: باقي أسبوع أو أقل (${week.length}${todo ? ` · ${todo} لسا ما انبعتلن` : ' · كلن انبعتلن ✓'})</div>` +
+        dates.map(dt => {
+          const list = week.filter(r => r.n.date === dt);
+          return `<div class="remind-date"><span>${fmtShort(dt)} <small>(${list.length})</small></span>${isStaff() ? `<button class="btn small" data-doc="${dt}">📲 ذكّر ${DOC_NAME}</button>` : ''}</div>${listHtml(list)}`;
+        }).join('') : '';
       const groups = [
         ['اليوم', f.filter(r => r.n.kind === 'today').sort(byDate)],
         ['متأخرين', f.filter(r => r.n.kind === 'late').sort(byDate)],
-        ['قادمة', f.filter(r => r.n.kind === 'date').sort(byDate)],
+        ['قادمة', f.filter(r => r.n.kind === 'date' && !inWeek(r.n)).sort(byDate)],
         ['يحدد لاحقاً', f.filter(r => r.n.kind === 'tbd')],
         ['ما حضروا (لازم تواصل)', f.filter(r => r.n.kind === 'missed')],
       ];
-      html = groups.filter(g => g[1].length).map(([t, it]) => `<div class="group-title">${t} (${it.length})</div>${listHtml(it)}`).join('');
+      html = weekHtml + groups.filter(g => g[1].length).map(([t, it]) => `<div class="group-title">${t} (${it.length})</div>${listHtml(it)}`).join('');
     }
     $('#list').innerHTML = html || `<div class="empty-state">${patients.length ? (q ? 'ما في نتائج' : 'ما في مواعيد') : 'ما في مرضى بهالعيادة لسا.<br>اضغط «مريض جديد» لتبلّش.'}</div>`;
     const quick = (attr, fn) => $$(`[${attr}]`).forEach(b => b.onclick = e => {
       e.preventDefault(); e.stopPropagation();
       fn(patients.find(p => p.id === b.getAttribute(attr)));
     });
+    $$('[data-doc]').forEach(b => b.onclick = () => notifyDoctor(b.dataset.doc, rows.filter(r => inWeek(r.n) && r.n.date === b.dataset.doc).sort((a, c) => apptKey(a.n).localeCompare(apptKey(c.n))), clinic.name));
     quick('data-wa', p => remind(p, rows.find(r => r.p.id === p.id).n));
     quick('data-qa', p => apptForm(p));
     quick('data-qv', p => visitForm(null, p));
@@ -686,7 +721,7 @@ async function visitForm(v, p) {
     }
     const target = linked || (isNew ? currentAppt(appts) : null);
     if (m === 'none') { if (linked) await DB.remove('appts', linked.id); }
-    else if (target) Object.assign(target, { date: rec.nextDate, time: rec.nextTime, tbd: rec.nextTBD, visitId: rec.id }) && await DB.save('appts', target);
+    else if (target) Object.assign(target, { date: rec.nextDate, time: rec.nextTime, tbd: rec.nextTBD, visitId: rec.id, ...(target.date !== rec.nextDate || (target.time || '') !== rec.nextTime ? { remindedAt: 0 } : {}) }) && await DB.save('appts', target);
     else await DB.save('appts', { id: DB.uid(), patientId: p.id, clinicId: p.clinicId, date: rec.nextDate, time: rec.nextTime, tbd: rec.nextTBD, status: 'scheduled', visitId: rec.id });
 
     closeModal(); route(); toast('انحفظت الجلسة');
@@ -741,6 +776,7 @@ async function apptForm(p, clinicId) {
       p = await DB.save('patients', { id: DB.uid(), clinicId, name: f.name.value.trim(), phone: f.phone.value.trim(), createdAt: Date.now() });
     }
     const vals = { date: m === 'date' ? f.nextDate.value : '', time: m === 'date' ? f.nextTime.value : '', tbd: m === 'tbd' };
+    if (cur && (cur.date !== vals.date || (cur.time || '') !== vals.time)) vals.remindedAt = 0;   // موعد جديد = تذكير جديد
     if (cur) await DB.save('appts', Object.assign(cur, vals));
     else await DB.save('appts', { id: DB.uid(), patientId: p.id, clinicId: p.clinicId, status: 'scheduled', visitId: '', ...vals });
     done('انحفظ الموعد');
@@ -785,6 +821,7 @@ function settings() {
       <div class="radios" id="waVars">${WA_VARS.map(v => `<label data-v="{${v}}">{${v}}</label>`).join('')}</div>
       <textarea id="waMsg" class="wa-msg" rows="5"></textarea>
       <div class="wa-prev muted" id="waPrev"></div>
+      <label class="field" style="margin-top:10px"><span>رقم واتساب د. محمد <small>(بتوصلو إشعارات العيادات)</small></span><input type="tel" dir="ltr" id="docPhone" placeholder="0952377614"></label>
       <div class="actions" style="margin-top:8px"><button class="btn small primary" id="waSave">حفظ الرسالة</button><button class="btn small" id="waReset">رجّع الافتراضية</button></div>
     </div>
     <div class="settings-section">
@@ -796,7 +833,9 @@ function settings() {
       </div>
       <p id="lastBackup" style="margin-top:8px"></p>
     </div>
+    <div id="verBox"></div>
     <div class="sheet-actions"><button class="btn primary" data-cancel>تم</button></div>`);
+  versionLine().then(h => { const b = $('#verBox'); if (b) b.innerHTML = h; });
   const lb = store.get('lastBackup');
   $('#lastBackup').textContent = lb ? `آخر تصدير: ${fmtD(lb)}` : 'ما صدّرت أي نسخة لسا.';
 
@@ -848,13 +887,17 @@ function settings() {
     waBox.setRangeText(l.dataset.v, s, e, 'end'); waBox.focus(); waPreview();
   });
   const waSaveAll = async txt => { for (const c of clinics) { c.msg = txt; await DB.save('clinics', c); } };
+  $('#docPhone').value = docPhone();
   $('#waSave').onclick = async () => {
     const txt = waBox.value.trim();
     const bad = [...txt.matchAll(/\{([^{}]*)\}/g)].map(m => m[1]).filter(k => !WA_VARS.includes(k));
     const open = (txt.match(/\{/g) || []).length !== (txt.match(/\}/g) || []).length;
     if (bad.length || open) return alert(bad.length ? `الكلمة {${bad[0]}} مو معروفة. استعمل بس: ${WA_VARS.map(v => '{' + v + '}').join('  ')}` : 'في قوس { أو } ناقص. الكلمات لازم تكون كاملة متل {الاسم}.');
     if (!txt) return alert('الرسالة فاضية.');
-    await waSaveAll(txt); toast('انحفظت الرسالة');
+    const ph = $('#docPhone').value.trim();
+    if (ph && !waPhone(ph)) return alert('رقم د. محمد مو صحيح.');
+    for (const c of clinics) { c.docPhone = ph; await DB.save('clinics', c); }
+    await waSaveAll(txt); toast('انحفظت الرسالة والرقم');
   };
   $('#waReset').onclick = async () => { waBox.value = WA_DEFAULT; await waSaveAll(''); waPreview(); toast('رجعت الرسالة الافتراضية'); };
   $('#exp').onclick = exportBackup;
@@ -902,7 +945,9 @@ function accountSheet() {
       <button class="btn" id="syncNow">مزامنة الآن</button>
       <button class="btn danger" id="logout">تسجيل خروج</button>
     </div>
+    <div id="verBox"></div>
     <div class="sheet-actions"><button class="btn primary" data-cancel>تم</button></div>`);
+  versionLine().then(h => { const b = $('#verBox'); if (b) b.innerHTML = h; });
   $('#syncNow').onclick = () => { Sync.syncNow(); toast('عم يزامن…'); };
   $('#logout').onclick = logout;
   $('[data-cancel]', sheet).onclick = closeModal;
@@ -1119,6 +1164,8 @@ window.addEventListener('hashchange', () => { if (mode !== 'auth') route(); });
   await loadClinics();
   route();
 })();
+
+
 
 
 

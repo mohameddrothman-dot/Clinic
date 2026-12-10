@@ -237,3 +237,9 @@ main { padding: 14px 14px 40px; max-width: 900px; margin: 0 auto; }
 .btn.wa { color: #15803d; border-color: #bbf7d0; background: #f0fdf4; }
 .wa-msg { width: 100%; font: inherit; padding: 8px 12px; border-radius: 10px; border: 1.5px solid var(--line); min-height: 110px; resize: vertical; }
 .wa-prev { font-size: 13px; white-space: pre-wrap; margin-top: 6px; background: #f8fafc; border-radius: 10px; padding: 8px 10px; }
+
+.remind-title { color: var(--warn); }
+.remind-date { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 10px 4px 4px; font-weight: 700; font-size: 14px; }
+.remind-date small { color: var(--muted); font-weight: 500; }
+
+.ver { margin: 14px 0 0; font-size: 13px; color: var(--muted); text-align: center; }

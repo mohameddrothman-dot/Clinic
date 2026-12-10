@@ -2,7 +2,7 @@
    sw.js — بيخلّي التطبيق يشتغل بدون إنترنت
    مهم: كل ما تعدّل أي ملف، كبّر رقم VERSION (v1 → v2 ...)
    ========================================================= */
-const VERSION = 'v8';
+const VERSION = 'v10';
 const CACHE = 'clinics-' + VERSION;
 const FILES = [
   './', './index.html', './manifest.json',
@@ -28,6 +28,8 @@ self.addEventListener('fetch', e => {
       fetch(e.request).catch(() => e.request.mode === 'navigate' ? caches.match('./index.html') : undefined))
   );
 });
+
+
 
 
 
