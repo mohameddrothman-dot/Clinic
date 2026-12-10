@@ -192,7 +192,7 @@ async function compress(file) {
 async function saveImages(files, ownerId, kind) {
   for (const f of files) {
     const blob = await compress(f);
-    await DB.save('images', { id: DB.uid(), ownerId, kind, blob, createdAt: Date.now() });
+    await DB.save('images', { id: DB.uid(), ownerId, kind, blob, createdAt: Date.now(), ...(isStaff() ? { plain: true, clinicId: Sync.profile.clinic_id } : {}) });
   }
 }
 const imagesOf = async (ownerId, kind) =>
@@ -216,7 +216,7 @@ function openLightbox(list, index, onDeleted) {
       <div class="lb-top">
         <button class="icon-btn" data-x aria-label="إغلاق">${ICON.close}</button>
         <span>${index + 1} / ${list.length} · ${fmtD(ymd(new Date(im.createdAt)))}</span>
-        <button class="btn small" data-del>${ICON.trash} حذف</button>
+        ${isStaff() ? '<span></span>' : `<button class="btn small" data-del>${ICON.trash} حذف</button>`}
       </div>
       <div class="lb-img">
         <img src="${blobUrl(im.blob)}" alt="">
@@ -231,7 +231,7 @@ function openLightbox(list, index, onDeleted) {
     else if (e.target.closest('[data-p]')) move(-1);
     else if (e.target.closest('[data-n]')) move(1);
     else if (e.target.closest('[data-del]')) {
-      if (!confirm('حذف هالصورة؟')) return;
+      if (isStaff() || !confirm('حذف هالصورة؟')) return;
       await DB.remove('images', list[index].id);
       list.splice(index, 1);
       if (!list.length) close(); else { index = Math.min(index, list.length - 1); show(); }
@@ -430,7 +430,8 @@ async function renderPatient(id) {
     </section>
     <div style="height:12px"></div>
 
-    ${isStaff() ? '' : `<div class="grid2">
+    ${isStaff() ? `<section class="card"><div class="card-head"><h2>الصور السريرية <span class="muted">${clin.length}</span></h2></div>${gallery(clin, 'clinical')}</section>
+    <div style="height:12px"></div>` : `<div class="grid2">
       <section class="card"><div class="card-head"><h2>التشخيص</h2></div>
         ${dxSel.length ? `<ul class="dx-list">${dxSel.map(g => `<li><span>${g.label}</span><b>${esc(p.dx[g.key])}</b></li>`).join('')}</ul>` : ''}
         ${p.diagnosis ? `<p class="text-block">${esc(p.diagnosis)}</p>` : ''}
@@ -619,7 +620,7 @@ async function visitForm(v, p) {
       <label class="field"><span>ملاحظات <small>(اختياري)</small></span><textarea name="notes" style="min-height:56px">${esc(v.notes)}</textarea></label>
       <div class="field"><span>💵 المدفوع بهالجلسة <small>(اختياري)</small></span>${moneyInputs('paid', v)}
         ${payHint(p, otherVisits)}</div>
-      ${isStaff() ? '' : pickField('imgs', isNew ? 'صور' : 'إضافة صور')}
+      ${pickField('imgs', isNew ? 'صور سريرية' : 'إضافة صور سريرية')}
       <div class="field"><span>الموعد القادم</span>${nextPicker(sel, linked?.date || v.nextDate, true, linked?.time || v.nextTime)}</div>
       <label class="field"><span>الإجراء المطلوب بالموعد القادم <small>(اختياري)</small></span><input type="text" name="nextRequired" value="${esc(v.nextRequired)}" placeholder="مثلاً: تبديل سلك، تركيب حاصرات…"></label>
       <div class="sheet-actions">
@@ -629,7 +630,7 @@ async function visitForm(v, p) {
         ${isNew || isStaff() ? '' : `<button class="btn danger" type="button" data-delete>${ICON.trash} حذف الجلسة</button>`}
       </div>
     </form>`);
-  const imgs = isStaff() ? () => [] : filePicker(sheet, 'imgs');
+  const imgs = filePicker(sheet, 'imgs');
   const f = $('#vf');
   wireNextPicker(f, () => f.date.value);
   $('[data-cancel]', sheet).onclick = closeModal;
@@ -733,7 +734,7 @@ function settings() {
     ${mode === 'owner' ? `
     <div class="settings-section">
       <h2 style="margin-bottom:6px">حسابات العيادات</h2>
-      <p>كل حساب عيادة بيشوف مرضى <b>عيادته بس</b>: الاسم والرقم ونوع المعالجة والمواعيد والجلسات (الشغل والملاحظات) والدفعات والمبلغ المطلوب. بيضيف مريض وجلسة وموعد. ما بيشوف التشخيص ولا خطة العلاج ولا الصور ولا العيادات التانية، وما بيحذف شي.<br>
+      <p>كل حساب عيادة بيشوف مرضى <b>عيادته بس</b>: الاسم والرقم ونوع المعالجة والمواعيد والجلسات (الشغل والملاحظات) والدفعات والمبلغ المطلوب. بيضيف مريض وجلسة وموعد. بيرفع وبيشوف الصور السريرية بس (بدون تشفير). ما بيشوف التشخيص ولا خطة العلاج ولا الأشعة ولا العيادات التانية، وما بيحذف شي.<br>
          1) اعمل الحساب من Supabase ← Authentication ← Users ← Add user.  2) اربطه هون بالعيادة.</p>
       <div id="staffList" class="muted">عم يحمّل…</div>
       <form id="staffForm" class="staff-form">
@@ -1065,6 +1066,8 @@ window.addEventListener('hashchange', () => { if (mode !== 'auth') route(); });
   await loadClinics();
   route();
 })();
+
+
 
 
 

@@ -61,8 +61,8 @@ const Sync = (() => {
   /* ---------- تحويل بين الشكل المحلي وشكل السيرفر ---------- */
   const isOwner = () => profile?.role === 'owner';
   const TABLE = { clinics: 'clinics', patients: 'patients', appts: 'appointments', visits: 'visits', images: 'images' };
-  const stores = () => isOwner() ? DB.SYNCED : ['clinics', 'patients', 'appts', 'visits'];
-  const pushable = s => isOwner() || s === 'patients' || s === 'appts' || s === 'visits';
+  const stores = () => isOwner() ? DB.SYNCED : ['clinics', 'patients', 'appts', 'visits', 'images'];
+  const pushable = s => isOwner() || s === 'patients' || s === 'appts' || s === 'visits' || s === 'images';
   const PATIENT_SECRET = ['dob', 'startDate', 'dx', 'diagnosis', 'treatment'];
 
   async function toRemote(s, r) {
@@ -84,7 +84,16 @@ const Sync = (() => {
         if (!isOwner()) delete row.deleted;
         return row;
       }
-      case 'images': return { ...common, owner_id: r.ownerId, kind: r.kind, created_at: r.createdAt };
+      case 'images': {
+        let clinicId = r.clinicId;
+        if (!clinicId) {   // الصورة مربوطة بمريض أو بجلسة: منعرف العيادة منهن
+          const pat = (await DB.get('patients', r.ownerId)) || (await DB.get('patients', (await DB.get('visits', r.ownerId))?.patientId));
+          clinicId = pat?.clinicId || null;
+        }
+        const row = { ...common, owner_id: r.ownerId, kind: r.kind, created_at: r.createdAt, clinic_id: clinicId, plain: !!r.plain };
+        if (!isOwner()) delete row.deleted;
+        return row;
+      }
     }
   }
   async function fromRemote(s, row, existing) {
@@ -101,7 +110,7 @@ const Sync = (() => {
       case 'images': {
         if (existing?.blob) return { ...existing, ...meta };
         const enc = new Uint8Array(await (await req(`/storage/v1/object/authenticated/images/${row.id}`)).arrayBuffer());
-        return { ...meta, ownerId: row.owner_id, kind: row.kind, createdAt: Number(row.created_at), blob: new Blob([await Crypt.decBytes(enc)], { type: 'image/jpeg' }) };
+        return { ...meta, ownerId: row.owner_id, kind: row.kind, createdAt: Number(row.created_at), clinicId: row.clinic_id || '', plain: !!row.plain, blob: new Blob([row.plain ? enc : await Crypt.decBytes(enc)], { type: 'image/jpeg' }) };
       }
     }
   }
@@ -111,13 +120,14 @@ const Sync = (() => {
     for (const s of stores().filter(pushable)) {
       const dirty = (await DB.all(s)).filter(r => r._dirty);
       if (!dirty.length) continue;
-      if (s === 'images') {
+      await upsert(TABLE[s], await Promise.all(dirty.map(r => toRemote(s, r))));
+      if (s === 'images') {   // السطر أول (صلاحيات الرفع بتعتمد عليه)، وبعدين الملف
         for (const im of dirty) {
-          const enc = await Crypt.encBytes(new Uint8Array(await im.blob.arrayBuffer()));
-          await req(`/storage/v1/object/images/${im.id}`, { method: 'POST', headers: { 'x-upsert': 'true', 'Content-Type': 'application/octet-stream' }, body: enc });
+          const bytes = new Uint8Array(await im.blob.arrayBuffer());
+          const body = im.plain ? bytes : await Crypt.encBytes(bytes);   // صور العيادة بدون تشفير
+          await req(`/storage/v1/object/images/${im.id}`, { method: 'POST', headers: { 'x-upsert': 'true', 'Content-Type': 'application/octet-stream' }, body });
         }
       }
-      await upsert(TABLE[s], await Promise.all(dirty.map(r => toRemote(s, r))));
       for (const r of dirty) {           // إذا ما تعدّل من جديد أثناء الإرسال، منشيل العلامة
         const cur = await DB.get(s, r.id);
         if (cur && cur.updatedAt === r.updatedAt) { delete cur._dirty; await DB.put(s, cur); }
@@ -127,7 +137,7 @@ const Sync = (() => {
     for (const s of DB.SYNCED) {
       const ts = tombs.filter(t => t.store === s);
       if (!ts.length) continue;
-      if (pushable(s) && !(!isOwner() && (s === 'patients' || s === 'visits'))) {
+      if (pushable(s) && !(!isOwner() && (s === 'patients' || s === 'visits' || s === 'images'))) {
         await patch(TABLE[s], ts.map(t => t.rid), { deleted: true, client_ts: Date.now() });
         if (s === 'images') await req('/storage/v1/object/images', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prefixes: ts.map(t => t.rid) }) });
       }
