@@ -45,7 +45,28 @@ function readMoney(f, prefix, obj) {
 const moneyInputs = (prefix, obj = {}) => '<div class="row2">' + CURRENCIES.map(([c, name]) =>
   `<label class="field"><span>${name}</span><input type="text" inputmode="decimal" dir="ltr" autocomplete="off" name="${prefix}${c}" placeholder="0" value="${esc(obj[prefix + c] || '')}"></label>`).join('') + '</div>';
 const fmtT = t => { if (!t) return ''; const [h, m] = t.split(':').map(Number); return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'ص' : 'م'}`; };
-const apptKey = a => (a.date || '') + ' ' + (a.time || '99:99');
+/* ---------- تذكير واتساب (رسالة وحدة للكل، بتتعدّل من الإعدادات) ---------- */
+const WA_COUNTRY = '963';   // رمز سوريا: للأرقام اللي بتبدأ بـ 0
+const WA_VARS = ['الاسم', 'التاريخ', 'الساعة', 'العيادة'];
+const WA_DEFAULT = 'مرحباً {الاسم} 🌷\nتذكير بموعدك بـ {العيادة} يوم {التاريخ} الساعة {الساعة}.\nإذا ما بتقدر تحضر خبّرنا لنغيّر الموعد. شكراً لك.';
+const waTemplate = () => clinics.find(c => c.msg)?.msg || WA_DEFAULT;
+function waText(tpl, p, n) {
+  if (!n.time) tpl = tpl.replace(/\s*الساعة\s*\{الساعة\}/g, '');
+  const vals = { 'الاسم': p.name, 'التاريخ': fmtShort(n.date), 'الساعة': fmtT(n.time), 'العيادة': clinicById(p.clinicId)?.name || '' };
+  return tpl.replace(/\{([^{}]+)\}/g, (m, k) => k in vals ? vals[k] : m);
+}
+function waPhone(raw) {
+  let d = String(raw || '').replace(/[٠-٩]/g, c => '٠١٢٣٤٥٦٧٨٩'.indexOf(c)).replace(/\D/g, '');
+  if (d.startsWith('00')) d = d.slice(2); else if (d.startsWith('0')) d = WA_COUNTRY + d.slice(1);
+  return d.length >= 9 ? d : '';
+}
+const canRemind = (p, n) => !!waPhone(p?.phone) && ['date', 'today', 'late'].includes(n.kind) && !!n.date;
+function remind(p, n) {
+  const ph = waPhone(p.phone);
+  if (!ph) return toast('ما في رقم صحيح للمريض');
+  window.open(`https://wa.me/${ph}?text=${encodeURIComponent(waText(waTemplate(), p, n))}`, '_blank', 'noopener');
+}
+const apptKey =a => (a.date || '') + ' ' + (a.time || '99:99');
 
 /* أزرار الموعد السريعة (بالأيام) */
 const QUICK = [[7, 'أسبوع'], [14, 'أسبوعين'], [21, '3 أسابيع'], [28, '4 أسابيع'], [42, '6 أسابيع']];
@@ -329,7 +350,7 @@ async function renderClinic(id) {
         <span>${[!isStaff() && ageText(r.p.dob), r.p.phone && `<bdi>${esc(r.p.phone)}</bdi>`].filter(Boolean).join(' · ') || '&nbsp;'}</span></div>
       ${r.p.txType ? `<span class="badge tx">${TX_TYPES[r.p.txType] || ''}</span>` : ''}
       ${nextBadge(r.n)}
-      <span class="qbtns"><span role="button" class="btn small" data-qa="${r.p.id}">${ICON.cal} موعد</span><span role="button" class="btn small" data-qv="${r.p.id}">${ICON.plus} جلسة</span></span>
+      <span class="qbtns">${canRemind(r.p, r.n) ? `<span role="button" class="btn small wa" data-wa="${r.p.id}">واتساب</span>` : ''}<span role="button" class="btn small" data-qa="${r.p.id}">${ICON.cal} موعد</span><span role="button" class="btn small" data-qv="${r.p.id}">${ICON.plus} جلسة</span></span>
     </a>`;
   const listHtml = items => items.length ? `<div class="list">${items.map(row).join('')}</div>` : '';
 
@@ -356,6 +377,7 @@ async function renderClinic(id) {
       e.preventDefault(); e.stopPropagation();
       fn(patients.find(p => p.id === b.getAttribute(attr)));
     });
+    quick('data-wa', p => remind(p, rows.find(r => r.p.id === p.id).n));
     quick('data-qa', p => apptForm(p));
     quick('data-qv', p => visitForm(null, p));
   };
@@ -415,7 +437,8 @@ async function renderPatient(id) {
           </div>
           <div class="next-box"><span>الموعد القادم:</span> ${nextBadge(n)}
             ${['date', 'today', 'late'].includes(n.kind) ? `<span class="muted">${fmtD(n.date)}${n.time ? ' · ' + fmtT(n.time) : ''}</span>` : ''}
-            <button class="btn small" id="editAppt">${ICON.cal} تعديل الموعد</button></div>
+            <button class="btn small" id="editAppt">${ICON.cal} تعديل الموعد</button>
+            ${canRemind(p, n) ? `<button class="btn small wa" id="waBtn">تذكير واتساب</button>` : ''}</div>
           ${lastReq ? `<div class="req-box">المطلوب بالموعد القادم: <b>${esc(lastReq)}</b></div>` : ''}
         </div>
         <div class="actions">
@@ -471,6 +494,7 @@ async function renderPatient(id) {
   $('#editP').onclick = () => patientForm(p);
   $('#editAppt').onclick = () => apptForm(p);
   $('#editCost').onclick = () => costForm(p);
+  $('#waBtn')?.addEventListener('click', () => remind(p, n));
   $('#addVisit').onclick = () => visitForm(null, p);
   $$('[data-editv]').forEach(b => b.onclick = () => visitForm(visits.find(v => v.id === b.dataset.editv), p));
   $$('[data-add]').forEach(b => b.onclick = async () => {
@@ -756,6 +780,14 @@ function settings() {
       <p>غير مفعّلة: البيانات على هالجهاز بس. لتفعيلها شوف ملف «دليل المزامنة».</p>
     </div>`}
     <div class="settings-section">
+      <h2 style="margin-bottom:6px">رسالة تذكير الواتساب</h2>
+      <p>رسالة وحدة لكل العيادات. <b>لا تعدّل الكلمات اللي بين { }</b>، لأنها بتتبدّل لحالها (الاسم والتاريخ والساعة والعيادة). عدّل الكلام اللي حواليها بس. اكبس على الكلمة لتنحط مكان المؤشر.</p>
+      <div class="radios" id="waVars">${WA_VARS.map(v => `<label data-v="{${v}}">{${v}}</label>`).join('')}</div>
+      <textarea id="waMsg" class="wa-msg" rows="5"></textarea>
+      <div class="wa-prev muted" id="waPrev"></div>
+      <div class="actions" style="margin-top:8px"><button class="btn small primary" id="waSave">حفظ الرسالة</button><button class="btn small" id="waReset">رجّع الافتراضية</button></div>
+    </div>
+    <div class="settings-section">
       <h2 style="margin-bottom:6px">النسخ الاحتياطي</h2>
       <p>نسخة كاملة على شكل ملف (مع الصور، وبدون تشفير). احفظها بمكان آمن.</p>
       <div class="actions">
@@ -804,6 +836,27 @@ function settings() {
     const c = { id: DB.uid(), name: `عيادة ${clinics.length + 1}`, color: COLORS[clinics.length % COLORS.length], order: clinics.length };
     clinics.push(c); await DB.save('clinics', c); drawList();
   };
+  /* رسالة الواتساب */
+  const waBox = $('#waMsg'); waBox.value = waTemplate();
+  const waPreview = () => {
+    const ex = waText(waBox.value, { name: 'محمد أحمد', clinicId: clinics[0]?.id }, { date: todayStr(), time: '16:30' });
+    $('#waPrev').textContent = 'مثال: ' + ex;
+  };
+  waBox.oninput = waPreview; waPreview();
+  $$('#waVars label', sheet).forEach(l => l.onclick = () => {
+    const s = waBox.selectionStart ?? waBox.value.length, e = waBox.selectionEnd ?? s;
+    waBox.setRangeText(l.dataset.v, s, e, 'end'); waBox.focus(); waPreview();
+  });
+  const waSaveAll = async txt => { for (const c of clinics) { c.msg = txt; await DB.save('clinics', c); } };
+  $('#waSave').onclick = async () => {
+    const txt = waBox.value.trim();
+    const bad = [...txt.matchAll(/\{([^{}]*)\}/g)].map(m => m[1]).filter(k => !WA_VARS.includes(k));
+    const open = (txt.match(/\{/g) || []).length !== (txt.match(/\}/g) || []).length;
+    if (bad.length || open) return alert(bad.length ? `الكلمة {${bad[0]}} مو معروفة. استعمل بس: ${WA_VARS.map(v => '{' + v + '}').join('  ')}` : 'في قوس { أو } ناقص. الكلمات لازم تكون كاملة متل {الاسم}.');
+    if (!txt) return alert('الرسالة فاضية.');
+    await waSaveAll(txt); toast('انحفظت الرسالة');
+  };
+  $('#waReset').onclick = async () => { waBox.value = WA_DEFAULT; await waSaveAll(''); waPreview(); toast('رجعت الرسالة الافتراضية'); };
   $('#exp').onclick = exportBackup;
   $('#imp').onclick = importBackup;
   $('[data-cancel]', sheet).onclick = () => { closeModal(); route(); };
@@ -1066,6 +1119,7 @@ window.addEventListener('hashchange', () => { if (mode !== 'auth') route(); });
   await loadClinics();
   route();
 })();
+
 
 
 

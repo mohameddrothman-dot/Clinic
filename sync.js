@@ -68,7 +68,7 @@ const Sync = (() => {
   async function toRemote(s, r) {
     const common = { id: r.id, client_ts: r.updatedAt || 0, deleted: false };
     switch (s) {
-      case 'clinics': return { ...common, name: r.name, color: r.color, ord: r.order ?? 0 };
+      case 'clinics': return { ...common, name: r.name, color: r.color, ord: r.order ?? 0, msg: r.msg || null };
       case 'patients': {
         const row = { ...common, clinic_id: r.clinicId, name: r.name, phone: r.phone || '', created_at: r.createdAt || 0,
           tx_type: r.txType || null, cost_syp: r.costSYP || null, cost_usd: r.costUSD || null };
@@ -99,7 +99,7 @@ const Sync = (() => {
   async function fromRemote(s, row, existing) {
     const meta = { id: row.id, updatedAt: Number(row.client_ts) || 0 };
     switch (s) {
-      case 'clinics': return { ...meta, name: row.name, color: row.color, order: row.ord };
+      case 'clinics': return { ...meta, name: row.name, color: row.color, order: row.ord, msg: row.msg || '' };
       case 'patients': {
         const secret = isOwner() && row.enc ? await Crypt.decJSON(row.enc) : {};
         return { ...(existing || {}), ...meta, clinicId: row.clinic_id, name: row.name, phone: row.phone || '', createdAt: Number(row.created_at) || Date.now(),
@@ -257,4 +257,5 @@ const Sync = (() => {
   };
   return api;
 })();
+
 
