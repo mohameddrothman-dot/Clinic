@@ -2,11 +2,11 @@
    sw.js — بيخلّي التطبيق يشتغل بدون إنترنت
    مهم: كل ما تعدّل أي ملف، كبّر رقم VERSION (v1 → v2 ...)
    ========================================================= */
-const VERSION = 'v10';
+const VERSION = 'v12';
 const CACHE = 'clinics-' + VERSION;
 const FILES = [
   './', './index.html', './manifest.json',
-  './styles.css', './config.js', './db.js', './crypto.js', './sync.js', './app.js',
+  './styles.css', './config.js', './db.js', './crypto.js', './sync.js', './app.js', './heic2any.js',
   './cairo-arabic.woff2', './cairo-latin.woff2',
   './icon-192.png', './icon-512.png', './icon-maskable-512.png'
 ];
@@ -28,6 +28,8 @@ self.addEventListener('fetch', e => {
       fetch(e.request).catch(() => e.request.mode === 'navigate' ? caches.match('./index.html') : undefined))
   );
 });
+
+
 
 
 

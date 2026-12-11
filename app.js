@@ -5,7 +5,7 @@
    ========================================================= */
 
 /* رقم النسخة: لازم يطابق VERSION بملف sw.js (بيتكبّر الاتنين سوا عند كل تعديل) */
-const APP_VERSION = 'v10';
+const APP_VERSION = 'v12';
 async function versionLine() {
   let cached = '';
   try { cached = ((await caches.keys()).find(k => k.startsWith('clinics-')) || '').replace('clinics-', ''); } catch { }
@@ -225,21 +225,45 @@ function wireNextPicker(f, baseDate) {
 }
 
 /* ---------- الصور ---------- */
+/* صور الآيفون (HEIC): المتصفحات ما عدا سفاري ما بتقراها. منحمّل المحوّل (heic2any) وقت الحاجة بس */
+const isHeic = f => /hei[cf]/i.test(f.type || '') || /\.hei[cf]$/i.test(f.name || '');
+let heicLoader;
+function loadHeic() {
+  return heicLoader ||= new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = 'heic2any.js'; s.onload = () => res(window.heic2any); s.onerror = () => { heicLoader = null; rej(new Error('heic-lib')); };
+    document.head.appendChild(s);
+  });
+}
+async function heicToJpeg(file) {
+  const conv = await loadHeic();
+  const out = await conv({ blob: file, toType: 'image/jpeg', quality: 0.9 });
+  return Array.isArray(out) ? out[0] : out;
+}
 async function compress(file) {
   try {
-    const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    let src = file;
+    if (isHeic(file)) {
+      try { await createImageBitmap(file); }   // سفاري بيقراها مباشرة
+      catch { toast('عم يحوّل صورة الآيفون…'); src = await heicToJpeg(file); }
+    }
+    const bmp = await createImageBitmap(src, { imageOrientation: 'from-image' });
     const s = Math.min(1, IMG_MAX / Math.max(bmp.width, bmp.height));
     const c = document.createElement('canvas');
     c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
     c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
     return await new Promise(r => c.toBlob(b => r(b || file), 'image/jpeg', IMG_QUALITY));
-  } catch { return file; }
+  } catch { return null; }   // المتصفح ما قدر يقرا الصورة (غالباً HEIC من الآيفون على الويندوز)
 }
 async function saveImages(files, ownerId, kind) {
+  let bad = 0;
   for (const f of files) {
     const blob = await compress(f);
+    if (!blob) { bad++; continue; }
     await DB.save('images', { id: DB.uid(), ownerId, kind, blob, createdAt: Date.now(), ...(isStaff() ? { plain: true, clinicId: Sync.profile.clinic_id } : {}) });
   }
+  if (bad) alert(`${bad} صورة ما انحفظت: صيغتها ما بيقرأها هالمتصفح (غالباً HEIC، صيغة الآيفون).\nالحل: ارفعها من الآيفون نفسو (بيحوّلها لحالو)، أو حوّلها لـ JPG قبل الرفع.`);
+  return bad;
 }
 const imagesOf = async (ownerId, kind) =>
   (await DB.by('images', 'ownerId', ownerId)).filter(i => !kind || i.kind === kind).sort((a, b) => a.createdAt - b.createdAt);
@@ -1164,6 +1188,9 @@ window.addEventListener('hashchange', () => { if (mode !== 'auth') route(); });
   await loadClinics();
   route();
 })();
+
+
+
 
 
 
