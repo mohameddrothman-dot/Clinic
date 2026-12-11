@@ -79,7 +79,7 @@ const Sync = (() => {
       case 'appts': return { ...common, patient_id: r.patientId, clinic_id: r.clinicId, date: r.date || null, time: r.time || null, reminded_at: r.remindedAt || null, tbd: !!r.tbd, status: r.status || 'scheduled', visit_id: r.visitId || null };
       case 'visits': {
         const clinicId = r.clinicId || (await DB.get('patients', r.patientId))?.clinicId || null;
-        const pub = { date: r.date, treatment: r.treatment, notes: r.notes, nextRequired: r.nextRequired, paidSYP: r.paidSYP, paidUSD: r.paidUSD, nextDate: r.nextDate, nextTime: r.nextTime, nextTBD: r.nextTBD, createdAt: r.createdAt };
+        const pub = { date: r.date, treatment: r.treatment, notes: r.notes, nextRequired: r.nextRequired, paidSYP: r.paidSYP, paidUSD: r.paidUSD, rate: r.rate, nextDate: r.nextDate, nextTime: r.nextTime, nextTBD: r.nextTBD, createdAt: r.createdAt };
         const row = { ...common, patient_id: r.patientId, clinic_id: clinicId, pub };
         if (!isOwner()) delete row.deleted;
         return row;

@@ -5,7 +5,7 @@
    ========================================================= */
 
 /* رقم النسخة: لازم يطابق VERSION بملف sw.js (بيتكبّر الاتنين سوا عند كل تعديل) */
-const APP_VERSION = 'v15';
+const APP_VERSION = 'v19';
 async function versionLine() {
   let cached = '';
   try { cached = ((await caches.keys()).find(k => k.startsWith('clinics-')) || '').replace('clinics-', ''); } catch { }
@@ -25,7 +25,7 @@ const DX = [
 const CLINIC_NAMES = ['BIANCO', 'MH', 'Mudar clinic', 'Alamal', 'Razan clinic', 'Yally Clinic', 'Amory Clinic', 'Your Clinic', 'قدسيا التخصيصية', 'Taleb Clinic'];
 /* نوع المعالجة (نفس الأرشيف) */
 const TX_TYPES = { removable: 'متحرك', functional: 'وظيفي', fixed: 'ثابت' };
-const CURRENCIES = [['SYP', 'ليرة سورية'], ['USD', 'دولار']];
+const CURRENCIES = [['SYP', 'ليرة سورية جديدة'], ['USD', 'دولار']];
 
 /* ---------- المدفوعات (ليرة + دولار، الباقي لكل عملة لحالها) ---------- */
 function parseMoney(txt) {
@@ -33,7 +33,7 @@ function parseMoney(txt) {
   if (!s) return 0;
   return /^\d+(\.\d{1,2})?$/.test(s) ? Number(s) : null;
 }
-const fmtMoney = (n, cur) => n.toLocaleString('en-US') + ' ' + (cur === 'USD' ? '$' : 'ل.س');
+const fmtMoney = (n, cur) => n.toLocaleString('en-US') + ' ' + (cur === 'USD' ? '$' : 'ل.س جديدة');
 function paidTotals(visits) {
   const sum = cur => Math.round(visits.reduce((n, v) => n + (v['paid' + cur] || 0), 0) * 100) / 100;
   return { SYP: sum('SYP'), USD: sum('USD') };
@@ -43,6 +43,34 @@ function remaining(p, paid) {
   const out = {};
   for (const [c] of CURRENCIES) if (p['cost' + c]) out[c] = Math.round((p['cost' + c] - paid[c]) * 100) / 100;
   return out;
+}
+/* ---------- سعر الصرف: ليرة (جديدة) مقابل 1$ ، بيتسجّل مع كل دفعة بالليرة بيوم تسجيلها ---------- */
+const RATE_MIN = 20, RATE_MAX = 1000;   // سعر الليرة الجديدة بس. رقم بالآلاف = سعر القديمة (غلط)
+const validRate = n => Number.isFinite(n) && n >= RATE_MIN && n <= RATE_MAX;
+/* مصدر السعر: موقع الليرة اليوم فقط. الموقع ما بيسمح للتطبيق يقرا منو مباشرة، فالطبيب بيكتب السعر بإيدو
+   (بيفتح الموقع من رابط جنب الخانة). آخر سعر انكتب بيتحفظ، وبيتقترح بس إذا انكتب اليوم نفسو. */
+const RATE_SITE = 'https://www.sp-today.com/';
+const cachedRate = () => { try { const c = JSON.parse(store.get('rateCache')); return validRate(c?.v) ? c : null; } catch { return null; } };
+const saveRate = n => store.set('rateCache', JSON.stringify({ v: n, day: todayStr() }));
+const todayRate = () => { const c = cachedRate(); return c && c.day === todayStr() ? c.v : null; };
+/* الدفعات بالدولار: دولار + (ليرة ÷ سعر يوم الدفعة). الدفعات القديمة بالليرة بدون سعر بتنحسب لحالها */
+function usdPaid(visits) {
+  let usd = 0, noRate = 0, syp = 0, sypUsd = 0;
+  for (const v of visits) {
+    usd += v.paidUSD || 0;
+    if (v.paidSYP) { if (validRate(v.rate)) { const x = v.paidSYP / v.rate; usd += x; sypUsd += x; syp += v.paidSYP; } else noRate += v.paidSYP; }
+  }
+  const r2 = n => Math.round(n * 100) / 100;
+  return { usd: r2(usd), noRate, syp, sypUsd: r2(sypUsd) };
+}
+/* إذا المطلوب بالدولار: الحساب كله بالدولار. المطلوب بالليرة بس: الحساب القديم (لكل عملة لحالها) */
+const usdMode = p => (p.costUSD || 0) > 0;
+function usdSummary(p, visits) {
+  const paid = usdPaid(visits);
+  const lastRate = visits.find(v => validRate(v.rate))?.rate || cachedRate()?.v || 0;   // الجلسات مرتبة من الأحدث
+  const costSypUsd = p.costSYP && lastRate ? Math.round(p.costSYP / lastRate * 100) / 100 : 0;
+  const required = Math.round((p.costUSD + costSypUsd) * 100) / 100;
+  return { ...paid, required, left: Math.round((required - paid.usd) * 100) / 100, costSypUsd, lastRate };
 }
 /* بيقرا الخانات من الفورم وبيحطها على obj. false إذا المكتوب مو رقم */
 function readMoney(f, prefix, obj) {
@@ -525,7 +553,15 @@ async function renderPatient(id) {
   const lastReq = visits[0]?.nextRequired || '';
   const paid = paidTotals(visits), rest = remaining(p, paid);
   const payLine = (label, v, cls = '') => `<div class="pay-line"><span>${label}</span><bdi class="money ${cls}">${v}</bdi></div>`;
-  const payRows = CURRENCIES.filter(([c]) => p['cost' + c] || paid[c]).map(([c, name]) => `<div class="pay-block"><b>${name}</b>` +
+  const us = usdMode(p) ? usdSummary(p, visits) : null;
+  const usdRows = !us ? '' : `<div class="pay-block"><b>الحساب بالدولار</b>` +
+    payLine('المطلوب', fmtMoney(us.required, 'USD')) +
+    payLine('المدفوع', fmtMoney(us.usd, 'USD')) +
+    (us.syp ? `<div class="muted" style="font-size:.82rem">منها ${fmtMoney(us.syp, 'SYP')} (= ${fmtMoney(us.sypUsd, 'USD')} بسعر يوم كل دفعة)</div>` : '') +
+    (us.left < 0 ? payLine('دفع زيادة', fmtMoney(-us.left, 'USD')) : payLine('الباقي', fmtMoney(us.left, 'USD'), us.left ? 'pay-left' : 'pay-ok')) +
+    (us.noRate ? `<div class="muted" style="font-size:.82rem;color:#b45309">⚠ دفعات قديمة بالليرة بدون سعر صرف (${fmtMoney(us.noRate, 'SYP')}) ما انحسبت. افتح جلستها واكتب السعر.</div>` : '') +
+    (us.costSypUsd ? `<div class="muted" style="font-size:.82rem">المطلوب فيه ${fmtMoney(p.costSYP, 'SYP')} محوّلة بآخر سعر (${us.lastRate}).</div>` : '') + '</div>';
+  const payRows = us ? usdRows : CURRENCIES.filter(([c]) => p['cost' + c] || paid[c]).map(([c, name]) => `<div class="pay-block"><b>${name}</b>` +
     (p['cost' + c] ? payLine('المطلوب', fmtMoney(p['cost' + c], c)) : '') + payLine('المدفوع', fmtMoney(paid[c], c)) +
     (rest[c] === undefined ? '' : rest[c] < 0 ? payLine('دفع زيادة', fmtMoney(-rest[c], c)) : payLine('الباقي', fmtMoney(rest[c], c), rest[c] ? 'pay-left' : 'pay-ok')) + '</div>').join('');
 
@@ -599,7 +635,7 @@ async function renderPatient(id) {
             ${v.treatment ? `<div class="s-field"><span>الشغل المنجز</span><p class="text-block">${esc(v.treatment)}</p></div>` : ''}
             ${v.notes ? `<div class="s-field"><span>ملاحظات</span><p class="text-block">${esc(v.notes)}</p></div>` : ''}
             ${v.nextRequired ? `<div class="s-field"><span>الإجراء المطلوب</span><p class="text-block">${esc(v.nextRequired)}</p></div>` : ''}
-            ${moneyText(paidTotals([v])) ? `<div class="s-field"><span>المدفوع</span><bdi class="money">${moneyText(paidTotals([v]))}</bdi></div>` : ''}
+            ${moneyText(paidTotals([v])) ? `<div class="s-field"><span>المدفوع</span><bdi class="money">${moneyText(paidTotals([v]))}</bdi>${v.paidSYP && validRate(v.rate) ? ` <small class="muted">(≈ ${fmtMoney(Math.round(v.paidSYP / v.rate * 100) / 100, 'USD')} بسعر ${v.rate})</small>` : ''}</div>` : ''}
             <div class="muted" style="font-size:14px;margin-top:4px">الموعد القادم: ${v.nextTBD ? 'يحدد لاحقاً' : v.nextDate ? fmtD(v.nextDate) + (v.nextTime ? ' · ' + fmtT(v.nextTime) : '') : '—'}</div>
             ${vImgs[v.id].length ? gallery(vImgs[v.id], 'visit', v.id) : ''}
           </div>`).join('') || '<div class="empty-state">ما في جلسات مسجلة لسا</div>'}
@@ -696,7 +732,16 @@ function patientForm(p, clinicId) {
     await DB.save('patients', rec);
     if (isNew && payFull && (rec.costSYP || rec.costUSD)) {
       const pv = { id: DB.uid(), patientId: rec.id, clinicId: rec.clinicId, date: todayStr(), treatment: 'دفع الكلفة كاملة', createdAt: Date.now() };
-      if (rec.costSYP) pv.paidSYP = rec.costSYP;
+      if (rec.costSYP) {
+        pv.paidSYP = rec.costSYP;
+        let rt = todayRate();
+        if (!rt) {
+          const a = prompt(`دفع الكلفة كاملة فيها ${fmtMoney(rec.costSYP, 'SYP')}.\nاكتب سعر صرف اليوم: كم ليرة سورية جديدة = 1$ (من موقع الليرة اليوم)`, '');
+          const n = parseMoney(a); if (validRate(n)) rt = n;
+        }
+        if (rt) { pv.rate = rt; saveRate(rt); }
+        else alert('الدفعة انسجلت بالليرة بدون سعر صرف. افتح الجلسة بعدين واكتب السعر.');
+      }
       if (rec.costUSD) pv.paidUSD = rec.costUSD;
       await DB.save('visits', pv);
     }
@@ -723,6 +768,7 @@ async function deleteVisit(id) {
 
 /* سطر صغير بنافذة الجلسة: كم الباقي على المريض */
 function payHint(p, visits) {
+  if (usdMode(p)) { const u = usdSummary(p, visits); return u.left > 0 ? `<small class="muted">الباقي حالياً: <bdi>${fmtMoney(u.left, 'USD')}</bdi></small>` : ''; }
   const rest = remaining(p, paidTotals(visits));
   const txt = CURRENCIES.filter(([c]) => rest[c] > 0).map(([c]) => fmtMoney(rest[c], c)).join(' + ');
   return txt ? `<small class="muted">الباقي حالياً: <bdi>${txt}</bdi></small>` : '';
@@ -732,7 +778,7 @@ function costForm(p) {
   const sheet = openModal(`
     <h3>المبلغ المطلوب · ${esc(p.name)}</h3>
     <form id="cf">
-      <p class="muted" style="margin:0 0 10px;font-size:14px">كلفة العلاج الكاملة. الباقي بينحسب لكل عملة لحالها (ما في سعر صرف).</p>
+      <p class="muted" style="margin:0 0 10px;font-size:14px">كلفة العلاج الكاملة. إذا كتبت مبلغ بالدولار، الباقي بينحسب بالدولار (دفعات الليرة بتتحول بسعر يوم الدفعة). إذا كتبت بالليرة بس، الباقي بيضل بالليرة.</p>
       ${moneyInputs('cost', p)}
       <div class="sheet-actions"><button class="btn primary" type="submit">حفظ</button><button class="btn" type="button" data-cancel>إلغاء</button></div>
     </form>`);
@@ -760,6 +806,9 @@ async function visitForm(v, p) {
       <label class="field"><span>الشغل المنجز بالجلسة</span><textarea name="treatment">${esc(v.treatment)}</textarea></label>
       <label class="field"><span>ملاحظات <small>(اختياري)</small></span><textarea name="notes" style="min-height:56px">${esc(v.notes)}</textarea></label>
       <div class="field"><span>💵 المدفوع بهالجلسة <small>(اختياري)</small></span>${moneyInputs('paid', v)}
+        <label class="field" id="rateBox" hidden style="margin-top:8px"><span>سعر الصرف: كم ليرة سورية جديدة = 1$ <small>(بيتسجّل مع الدفعة)</small></span>
+          <input type="text" inputmode="decimal" dir="ltr" autocomplete="off" name="rate" placeholder="مثلاً 155" value="${esc(v.rate || '')}">
+          <small class="muted" id="rateNote"></small></label>
         ${payHint(p, otherVisits)}</div>
       ${pickField('imgs', isNew ? 'صور سريرية' : 'إضافة صور سريرية')}
       <div class="field"><span>الموعد القادم</span>${nextPicker(sel, linked?.date || v.nextDate, true, linked?.time || v.nextTime)}</div>
@@ -774,6 +823,16 @@ async function visitForm(v, p) {
   const imgs = filePicker(sheet, 'imgs');
   const f = $('#vf');
   wireNextPicker(f, () => f.date.value);
+  /* سعر الصرف: بيظهر لما في مبلغ بالليرة، وبيتعبّى من الإنترنت (وبتقدر تعدّلو) */
+  const syncRate = () => {
+    $('#rateBox', sheet).hidden = !(parseMoney(f.paidSYP.value) > 0);
+    if ($('#rateBox', sheet).hidden || f.rate.value.trim()) return;
+    const t = todayRate(), last = cachedRate();
+    if (t) f.rate.value = t;
+    $('#rateNote', sheet).innerHTML = (t ? 'آخر سعر كتبتو اليوم. ' : last ? `آخر سعر كتبتو كان ${last.v} (${fmtD(last.day)}): اكتب سعر اليوم. ` : 'اكتب سعر اليوم. ')
+      + `<a href="${RATE_SITE}" target="_blank" rel="noopener">افتح موقع الليرة اليوم</a>`;
+  };
+  f.paidSYP.addEventListener('input', syncRate); syncRate();
   $('[data-cancel]', sheet).onclick = closeModal;
   $('[data-delete]', sheet)?.addEventListener('click', async () => {
     if (!confirm('حذف هالجلسة مع صورها؟')) return;
@@ -791,6 +850,19 @@ async function visitForm(v, p) {
       nextTime: m === 'date' ? f.nextTime.value : '',
     };
     if (!readMoney(f, 'paid', rec)) return;
+    if (rec.paidSYP) {
+      const rt = parseMoney(f.rate.value);
+      if (!validRate(rt)) { alert(`اكتب سعر الصرف: كم ليرة سورية جديدة = 1$ (من موقع الليرة اليوم). لازم يكون بين ${RATE_MIN} و ${RATE_MAX}، وإذا كان الرقم بالآلاف فهاد سعر الليرة القديمة.`); $('#rateBox', sheet).hidden = false; return; }
+      rec.rate = rt;
+    } else delete rec.rate;
+    /* حماية من خلط الليرة القديمة بالجديدة: إذا الدفعة بالدولار أكبر من المعقول بيسأل قبل ما يحفظ */
+    if (rec.paidSYP) {
+      const eq = Math.round(((rec.paidUSD || 0) + rec.paidSYP / rec.rate) * 100) / 100;
+      const left = usdMode(p) ? usdSummary(p, otherVisits).left : null;
+      if ((left !== null ? eq > Math.max(left, 0) + 1 : eq > 2000) &&
+        !confirm(`هالدفعة بتساوي ${fmtMoney(eq, 'USD')} بسعر ${rec.rate}.${left !== null ? `\nالباقي على المريض ${fmtMoney(Math.max(left, 0), 'USD')} بس.` : ''}\nتأكد إنو المبلغ ${rec.paidSYP.toLocaleString('en-US')} مكتوب بالليرة السورية الجديدة (مو القديمة). متابعة؟`)) return;
+    }
+    if (rec.rate) saveRate(rec.rate);
     $('[type=submit]', sheet).disabled = true;
     delete rec._dirty;
     await DB.save('visits', rec);
@@ -1168,6 +1240,32 @@ async function showUnlock() {
   };
 }
 
+/* ---------- إجبار التحديث: إذا في نسخة أحدث على الموقع، بتطلع شاشة وحدة بدل التطبيق ---------- */
+function showUpdateWall(v) {
+  if ($('#updWall')) return;
+  const w = document.createElement('div');
+  w.id = 'updWall';
+  w.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;font-family:inherit';
+  w.innerHTML = `<div style="font-size:2.4rem">⬇</div><h2 style="margin:0">في تحديث جديد</h2><p class="muted" style="margin:0;max-width:320px">لازم تحدّث التطبيق عشان يكمّل. بياناتك ما رح تنمسح.</p><p class="muted" style="margin:0;font-size:.8rem">نسختك ${APP_VERSION} ← الجديدة v${v}</p><button class="btn primary" id="updGo">تحديث الآن</button>`;
+  document.body.appendChild(w);
+  $('#updGo').onclick = async () => {
+    $('#updGo').disabled = true; $('#updGo').textContent = 'عم يحدّث…';
+    try {
+      for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister();
+      for (const k of await caches.keys()) if (k.startsWith('clinics-')) await caches.delete(k);
+    } catch { }
+    location.reload();
+  };
+}
+async function forceUpdateCheck() {
+  if (!navigator.onLine || !location.protocol.startsWith('http')) return;
+  try {
+    const r = await fetch('sw.js?c=' + Date.now(), { cache: 'no-store' });
+    const m = (await r.text()).match(/const VERSION = 'v(\d+)'/);
+    if (m && +m[1] > +APP_VERSION.slice(1)) showUpdateWall(m[1]);
+  } catch { }
+}
+
 /* ---------- التشغيل ---------- */
 async function loadClinics() {
   clinics = (await DB.all('clinics')).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
@@ -1253,6 +1351,7 @@ window.addEventListener('hashchange', () => { if (mode !== 'auth') route(); });
   await migrateAppts();
   navigator.storage?.persist?.();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js');
+  forceUpdateCheck();
   if (Sync.enabled) {
     mode = 'auth';
     if (!Sync.session || !Sync.profile) return showLogin();
@@ -1262,6 +1361,12 @@ window.addEventListener('hashchange', () => { if (mode !== 'auth') route(); });
   await loadClinics();
   route();
 })();
+
+
+
+
+
+
 
 
 
