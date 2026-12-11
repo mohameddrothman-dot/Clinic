@@ -5,7 +5,7 @@
    ========================================================= */
 
 /* رقم النسخة: لازم يطابق VERSION بملف sw.js (بيتكبّر الاتنين سوا عند كل تعديل) */
-const APP_VERSION = 'v14';
+const APP_VERSION = 'v15';
 async function versionLine() {
   let cached = '';
   try { cached = ((await caches.keys()).find(k => k.startsWith('clinics-')) || '').replace('clinics-', ''); } catch { }
@@ -929,6 +929,8 @@ function settings() {
         <input type="text" value="${esc(c.name)}">
         <button class="icon-btn" data-up ${i === 0 ? 'disabled' : ''} aria-label="لفوق">${ICON.up}</button>
         <button class="icon-btn" data-down ${i === clinics.length - 1 ? 'disabled' : ''} aria-label="لتحت">${ICON.down}</button>
+        <span class="muted" style="font-size:.8rem;white-space:nowrap">${patients.filter(p => p.clinicId === c.id).length} مريض</span>
+        <button class="btn small" data-merge title="نقل كل مرضاها لعيادة تانية وحذفها">دمج</button>
         <button class="icon-btn" data-del aria-label="حذف" title="${patients.filter(p => p.clinicId === c.id).length} مريض">${ICON.trash}</button>
       </div>`).join('');
     $$('.clinic-edit', sheet).forEach(row => {
@@ -938,6 +940,20 @@ function settings() {
       name.onchange = async () => { c.name = name.value.trim() || c.name; await DB.save('clinics', c); };
       $('[data-up]', row).onclick = () => swap(clinics.indexOf(c), -1);
       $('[data-down]', row).onclick = () => swap(clinics.indexOf(c), 1);
+      $('[data-merge]', row).onclick = async () => {
+        const others = clinics.filter(x => x !== c);
+        if (!others.length) return alert('ما في عيادة تانية للدمج.');
+        const cnt = id => patients.filter(p => p.clinicId === id).length;
+        const ans = prompt(`دمج «${c.name}» (${cnt(c.id)} مريض) داخل أي عيادة؟\nاكتب رقمها:\n` + others.map((o, i) => `${i + 1}) ${o.name} (${cnt(o.id)} مريض)`).join('\n'));
+        if (ans === null) return;
+        const to = others[parseInt(ans, 10) - 1];
+        if (!to) return alert('رقم غير صحيح.');
+        if (!confirm(`نقل كل مرضى «${c.name}» ومواعيدهم وجلساتهم إلى «${to.name}»، وبعدين حذف «${c.name}». ما رح يضيع أي مريض. تمام؟`)) return;
+        for (const s of ['patients', 'appts', 'visits', 'images']) for (const r of await DB.all(s)) if (r.clinicId === c.id) { r.clinicId = to.id; await DB.save(s, r); }
+        await DB.remove('clinics', c.id);
+        clinics = clinics.filter(x => x !== c);
+        await saveClinicOrder(); drawList(); toast(`انتقلوا إلى «${to.name}»`);
+      };
       $('[data-del]', row).onclick = async () => {
         if (clinics.length === 1) return alert('لازم تضل عيادة وحدة على الأقل.');
         const ps = patients.filter(p => p.clinicId === c.id);
@@ -1246,6 +1262,7 @@ window.addEventListener('hashchange', () => { if (mode !== 'auth') route(); });
   await loadClinics();
   route();
 })();
+
 
 
 
