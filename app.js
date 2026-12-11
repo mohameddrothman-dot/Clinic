@@ -5,7 +5,7 @@
    ========================================================= */
 
 /* رقم النسخة: لازم يطابق VERSION بملف sw.js (بيتكبّر الاتنين سوا عند كل تعديل) */
-const APP_VERSION = 'v12';
+const APP_VERSION = 'v14';
 async function versionLine() {
   let cached = '';
   try { cached = ((await caches.keys()).find(k => k.startsWith('clinics-')) || '').replace('clinics-', ''); } catch { }
@@ -277,6 +277,54 @@ function pickFiles(multiple = true) {
   });
 }
 
+/* ---------- تنزيل كل صور المريض: ملف ZIP (مجلد باسم المريض، ومجلد فرعي لكل جلسة) ---------- */
+const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = u8 => { let c = 0xFFFFFFFF; for (let i = 0; i < u8.length; i++) c = CRC_T[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+/* ZIP بدون ضغط (الصور JPEG أصلاً مضغوطة). أسماء الملفات UTF-8 فبتطلع عربي سليم */
+async function makeZip(files) {
+  const enc = new TextEncoder(), parts = [], central = [];
+  let offset = 0;
+  const dt = new Date(), dosTime = (dt.getHours() << 11) | (dt.getMinutes() << 5) | (dt.getSeconds() >> 1), dosDate = ((dt.getFullYear() - 1980) << 9) | ((dt.getMonth() + 1) << 5) | dt.getDate();
+  for (const f of files) {
+    const data = new Uint8Array(await f.blob.arrayBuffer()), name = enc.encode(f.name), crc = crc32(data);
+    const h = new DataView(new ArrayBuffer(30));
+    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(10, dosTime, true); h.setUint16(12, dosDate, true);
+    h.setUint32(14, crc, true); h.setUint32(18, data.length, true); h.setUint32(22, data.length, true); h.setUint16(26, name.length, true);
+    parts.push(h.buffer, name, data);
+    const c = new DataView(new ArrayBuffer(46));
+    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint16(12, dosTime, true); c.setUint16(14, dosDate, true);
+    c.setUint32(16, crc, true); c.setUint32(20, data.length, true); c.setUint32(24, data.length, true); c.setUint16(28, name.length, true); c.setUint32(42, offset, true);
+    central.push(c.buffer, name);
+    offset += 30 + name.length + data.length;
+  }
+  const csize = central.reduce((n, p) => n + (p.byteLength ?? p.length), 0);
+  const e = new DataView(new ArrayBuffer(22));
+  e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true); e.setUint32(12, csize, true); e.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, e.buffer], { type: 'application/zip' });
+}
+const safeName = s => String(s || '').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+async function downloadAllImages(p, loose, visits, vImgs) {
+  const folder = safeName(p.name) || 'مريض';
+  const files = [];
+  [...loose].sort((a, b) => a.createdAt - b.createdAt).forEach((im, i) => files.push({ name: `${folder}/صورة ${i + 1} (${ymd(new Date(im.createdAt))}).jpg`, blob: im.blob }));
+  const used = {};
+  for (const v of [...visits].sort((a, b) => a.date.localeCompare(b.date))) {
+    const list = vImgs[v.id] || [];
+    if (!list.length) continue;
+    let sub = `جلسة ${v.date}`; used[sub] = (used[sub] || 0) + 1;
+    if (used[sub] > 1) sub += ` (${used[sub]})`;
+    list.forEach((im, i) => files.push({ name: `${folder}/${sub}/صورة ${i + 1}.jpg`, blob: im.blob }));
+  }
+  if (!files.length) return toast('ما في صور للتنزيل');
+  toast(`عم يجهّز ${files.length} صورة…`);
+  const zip = await makeZip(files);
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(zip); a.download = `${folder}.zip`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  toast('تم: ملف ' + folder + '.zip');
+}
+
 /* ---------- عارض الصور ---------- */
 function openLightbox(list, index, onDeleted) {
   const lb = $('#lightbox');
@@ -286,6 +334,7 @@ function openLightbox(list, index, onDeleted) {
       <div class="lb-top">
         <button class="icon-btn" data-x aria-label="إغلاق">${ICON.close}</button>
         <span>${index + 1} / ${list.length} · ${fmtD(ymd(new Date(im.createdAt)))}</span>
+        <button class="btn small" data-dl>⬇ تنزيل</button>
         ${isStaff() ? '<span></span>' : `<button class="btn small" data-del>${ICON.trash} حذف</button>`}
       </div>
       <div class="lb-img">
@@ -300,6 +349,13 @@ function openLightbox(list, index, onDeleted) {
     if (e.target.closest('[data-x]') || e.target.classList.contains('lb-img')) close();
     else if (e.target.closest('[data-p]')) move(-1);
     else if (e.target.closest('[data-n]')) move(1);
+    else if (e.target.closest('[data-dl]')) {
+      const im = list[index], a = document.createElement('a');
+      a.href = URL.createObjectURL(im.blob);
+      a.download = `صورة-${ymd(new Date(im.createdAt))}-${index + 1}.jpg`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    }
     else if (e.target.closest('[data-del]')) {
       if (isStaff() || !confirm('حذف هالصورة؟')) return;
       await DB.remove('images', list[index].id);
@@ -502,6 +558,7 @@ async function renderPatient(id) {
         </div>
         <div class="actions">
           <button class="btn small" id="editP">${ICON.edit} تعديل</button>
+          ${xrays.length + clin.length + Object.values(vImgs).reduce((n, l) => n + l.length, 0) ? `<button class="btn small" id="dlAll">⬇ تنزيل كل الصور</button>` : ''}
         </div>
       </div>
     </section>
@@ -553,6 +610,7 @@ async function renderPatient(id) {
   $('#editP').onclick = () => patientForm(p);
   $('#editAppt').onclick = () => apptForm(p);
   $('#editCost').onclick = () => costForm(p);
+  $('#dlAll')?.addEventListener('click', () => downloadAllImages(p, [...xrays, ...clin], visits, vImgs));
   $('#waBtn')?.addEventListener('click', () => remind(p, n));
   $('#addVisit').onclick = () => visitForm(null, p);
   $$('[data-editv]').forEach(b => b.onclick = () => visitForm(visits.find(v => v.id === b.dataset.editv), p));
@@ -1188,6 +1246,8 @@ window.addEventListener('hashchange', () => { if (mode !== 'auth') route(); });
   await loadClinics();
   route();
 })();
+
+
 
 
 
